@@ -38,3 +38,16 @@ fn reject_bad_records_before_delivery() {
     wire[21] = 9;
     assert!(poll(&wire).is_err());
 }
+
+#[test]
+fn firmware_gate() {
+    use sm2_pro_socketcan::profile::Firmware;
+    assert!(Firmware::from_info(&[0; 17]).is_none());
+    for id in [0u32, 0x952, 0x971, 0x976, 0x1060, 0x1070, 0x1096, u32::MAX] {
+        let mut info = [0; 18];
+        info[12..16].copy_from_slice(&id.to_le_bytes());
+        let fw = Firmware::from_info(&info).unwrap();
+        assert_eq!(fw.0, id);
+        assert_eq!(fw.supports_current_profile(), id == 0x976);
+    }
+}

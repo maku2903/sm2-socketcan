@@ -1,0 +1,42 @@
+# Bash functions shared with offline installer tests.
+package_plan() {
+    local distro=$1 kernel=$2 base=${3:-linux}
+    case "$distro" in
+        debian|ubuntu|linuxmint)
+            plan=(apt-get install dkms "linux-headers-$kernel" build-essential rustc cargo clang libclang-dev kmod openssl mokutil iproute2)
+            if [[ $distro != debian ]]; then plan+=("linux-lib-rust-$kernel"); fi ;;
+        opensuse*)
+            plan=(zypper install dkms kernel-devel "kernel-${kernel##*-}-devel" gcc make binutils rust cargo clang clang-devel kmod openssl mokutil iproute2) ;;
+        arch)
+            [[ $base =~ ^linux[-a-z0-9]*$ ]] || return 1
+            plan=(pacman -S --needed dkms "$base-headers" base-devel rust clang kmod openssl mokutil iproute2) ;;
+        fedora)
+            plan=(dnf install dkms "kernel-devel-$kernel" gcc make binutils rust cargo clang clang-devel kmod openssl mokutil iproute) ;;
+        *) return 1 ;;
+    esac
+}
+secure_boot() {
+    local state
+    state=$(mokutil --sb-state 2>/dev/null || true)
+    case "$state" in
+        *"SecureBoot enabled"*) echo enabled ;;
+        *"SecureBoot disabled"*) echo disabled ;;
+        *) echo unknown ;;
+    esac
+}
+key_hint() {
+    local cert serial key
+    key=$(modinfo -F sig_key sm2_usb) || return 1
+    for cert in /var/lib/dkms/mok.pub /var/lib/shim-signed/mok/MOK.der; do
+        [[ -r $cert ]] || continue
+        serial=$(openssl x509 -in "$cert" -inform DER -noout -serial 2>/dev/null) || continue
+        [[ -n $key && ${serial#serial=} == "${key//:/}" ]] || continue
+        openssl x509 -in "$cert" -inform DER -noout -fingerprint -sha256
+        if mokutil --test-key "$cert"; then return 0; fi
+        echo "Check the DKMS certificate and fingerprint. Only if you trust this key, run:"
+        echo "sudo mokutil --import $cert"
+        echo "Confirm enrollment at reboot."
+        return 0
+    done
+    echo "Check the signing certificate in your DKMS configuration before rebooting."
+}

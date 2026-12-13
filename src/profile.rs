@@ -10,7 +10,7 @@ pub const BULK_IN: u8 = 0x81;
 /// Host-to-device endpoint.
 pub const BULK_OUT: u8 = 0x02;
 
-/// Bench-tested at 125, 250, 500 and 1000 kbit/s. Windows capture available at 500 kbit/s.
+/// Bench-tested at 125, 250, 500 and 1000 kbit/s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Bitrate {
@@ -116,7 +116,7 @@ impl Firmware {
         ])))
     }
 
-    /// Image labels from the local collection. Matching IDs do not prove image identity.
+    /// Known firmware labels. Matching IDs do not prove image identity.
     pub fn label(self) -> &'static str {
         match self.0 {
             0x0952 => "2.21.20",

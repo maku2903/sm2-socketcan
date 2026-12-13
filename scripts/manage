@@ -1,0 +1,163 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+cd -- "$(dirname -- "$0")/.."
+version=0.1.0
+name=sm2-socketcan
+id=$name/$version
+pkg=$name-$version
+src=/usr/src/$pkg
+link=/etc/systemd/network/10-sm2.link
+k=$(uname -r)
+fail() { echo "$*" >&2; exit 1; }
+stage() {
+    local dest=$1 f
+    install -Dm644 packaging/dkms.conf "$dest/dkms.conf"
+    for f in kernel/{Makefile,Kbuild,layout.h,sm2_usb.rs,can.rs,ethtool.rs,watchdog.rs,transport.rs} src/{profile,protocol,rx}.rs; do
+        install -Dm644 "$f" "$dest/$f"
+    done
+    install -Dm755 kernel/compiler "$dest/kernel/compiler"
+    install -Dm644 LICENSE "$dest/LICENSE"
+    install -Dm644 kernel/COPYING "$dest/kernel/COPYING"
+    local tool=/usr/bin/bindgen
+    if [[ -x target/tools/bin/bindgen ]]; then tool=target/tools/bin/bindgen; fi
+    install -Dm755 "$tool" "$dest/target/tools/bin/bindgen"
+}
+check() {
+    local ko alias
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    mkdir "$tmp/tree"
+    stage "$tmp/src/$pkg"
+    local args=(--dkmstree "$tmp/tree" --sourcetree "$tmp/src" -m "$name" -v "$version" -k "$k")
+    dkms add "${args[@]}"
+    try_sign_modules=true mok_signing_key="$tmp/test.key" mok_certificate="$tmp/test.der" dkms build "${args[@]}" || {
+        find "$tmp/tree" -name make.log -exec head -24 {} \;
+        fail "DKMS build failed"
+    }
+    ko=$(find "$tmp/tree/$name/$version/$k" -name 'sm2_usb.ko*' -print -quit)
+    alias=$(modinfo -F alias "$ko")
+    [[ usb:v20A2p0001d0100dcFFdsc00dp00icFFisc00ip00in00 == $alias && usb:v20A2p0002d0100dcFFdsc00dp00icFFisc00ip00in00 != $alias ]]
+    [[ $(modinfo -F vermagic "$ko") == "$k "* ]]
+    modinfo -F parm "$ko" | grep '^experimental_can:'
+    [[ -n $(modinfo -F signer "$ko") ]] || fail "Unsigned test module"
+    mkdir "$tmp/usr"
+    ln -s ../lib "$tmp/usr/lib"
+    local modules="$tmp/lib/modules/$k"
+    install -Dm644 "$ko" "$modules/updates/${ko##*/}"
+    touch "$modules"/modules.{order,builtin,builtin.modinfo}
+    depmod -b "$tmp" "$k"
+    [[ $(modprobe -d "$tmp" -S "$k" -R usb:v20A2p0001d0100dcFFdsc00dp00icFFisc00ip00in00) == sm2_usb ]]
+    echo "OK $k $alias signer=$(modinfo -F signer "$ko")"
+}
+if [[ $* == check && $EUID != 0 ]]; then
+    check
+    exit
+fi
+(( EUID == 0 )) || fail "Run ./install.sh or ./uninstall.sh"
+managed() { [[ -d $1 && ! -L $1 && -f $1/.sm2-managed ]]; }
+cleanup() {
+    if [[ -d /var/lib/dkms/$id ]]; then dkms remove "$id" --all || return 1; fi
+    if [[ -f $src/.sm2-name ]] && cmp -s "$src/.sm2-name" "$link"; then
+        rm -- "$link"
+        udevadm control --reload || echo "Reload udev or reboot to refresh link rules." >&2
+    fi
+    rm -r -- "$src"
+}
+if [[ $* == remove ]]; then
+    managed "$src" || fail "No managed installation at $src"
+    cleanup
+    echo "Removed $id. Reboot to unload any running copy."
+    exit
+fi
+[[ ${1:-} == install ]] || fail "Run ./install.sh"
+shift
+migrate=0
+rename=0
+for opt in "$@"; do
+    case $opt in
+        --migrate) migrate=1 ;;
+        --name) rename=1 ;;
+        *) fail "Unknown option $opt" ;;
+    esac
+done
+status=$(dkms status)
+if managed "$src" && [[ $status == *"$id, $k, "*": installed"* ]]; then
+    echo "$id already installed"
+    exit
+fi
+[[ ! -e $src && ! -L $src && ! -e /var/lib/dkms/$id ]] || fail "Existing $src or DKMS registration. Inspect dkms status before reinstalling."
+versions=()
+prior=
+while IFS= read -r line; do
+    case $line in
+        sm2-socketcan/*) fail "Conflicting DKMS registration: $line" ;;
+        sm2_usb/*)
+            (( migrate )) || fail "Existing development build. Review migration and run ./install.sh --migrate"
+            v=${line%%,*}
+            [[ $v == sm2_usb/0.1.0 || $v == sm2_usb/0.2.0 ]] || fail "Unknown build $v"
+            dir=/usr/src/${v/\//-}
+            managed "$dir" && [[ ! -e $dir/.sm2-name ]] || fail "Unmanaged or named development build at $dir"
+            [[ $line == "$v, $k, "* ]] || fail "Migration requires a single kernel. Found $line"
+            case $line in
+                *": installed") [[ -z $prior ]] || fail "Multiple active builds"; prior=$v ;;
+                *": built") ;;
+                *) fail "Unexpected status $line" ;;
+            esac
+            versions+=("$v") ;;
+    esac
+done <<<"$status"
+if modinfo -k "$k" sm2_usb >/dev/null 2>&1 && [[ -z $prior ]]; then
+    fail "Another sm2_usb module is present. Resolve the conflict first."
+fi
+if (( rename )); then
+    [[ ! -e $link && ! -L $link && ! -e /sys/class/net/can-sm2 ]] || fail "Name or link rule already in use"
+fi
+removed=()
+rollback() {
+    local rc=$? v
+    trap - EXIT INT TERM
+    if (( rc != 0 )); then
+        echo "Installation failed. Rolling back DKMS changes." >&2
+        cleanup || echo "Check dkms status for $id" >&2
+        for v in "${removed[@]}"; do
+            if [[ ! -d /var/lib/dkms/$v ]]; then
+                dkms add "$v" || echo "Cannot register $v" >&2
+            fi
+            if [[ $v == "$prior" ]]; then
+                dkms install "$v" -k "$k" || echo "Restore $v manually" >&2
+            else
+                dkms build "$v" -k "$k" || echo "Rebuild $v manually" >&2
+            fi
+        done
+    fi
+    exit "$rc"
+}
+mkdir -m755 "$src"
+touch "$src/.sm2-managed"
+trap rollback EXIT
+trap 'exit 130' INT TERM
+stage "$src"
+dkms add "$id"
+dkms build "$id" -k "$k"
+for v in "${versions[@]}"; do
+    removed+=("$v")
+    dkms remove "$v" --all
+done
+dkms install "$id" -k "$k"
+depmod -a "$k"
+dkms status "$id" -k "$k" | grep ': installed'
+modinfo -k "$k" -F parm sm2_usb | grep '^experimental_can:'
+modinfo -k "$k" -F license sm2_usb | grep -Fx 'Dual MIT/GPL'
+signer=$(modinfo -k "$k" -F signer sm2_usb)
+echo "Module signer: ${signer:-unsigned}"
+if [[ $(mokutil --sb-state 2>/dev/null || true) == *"SecureBoot enabled"* && -z $signer ]]; then
+    fail "Configure DKMS signing before installing with Secure Boot"
+fi
+if (( rename )); then
+    install -m644 packaging/10-sm2.link "$src/.sm2-name"
+    install -Dm644 "$src/.sm2-name" "$link"
+    udevadm control --reload
+fi
+trap - EXIT INT TERM
+echo "Installed $id for $k. Reboot to activate the installed version."

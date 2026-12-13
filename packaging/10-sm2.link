@@ -1,0 +1,5 @@
+[Match]
+Driver=sm2_usb
+
+[Link]
+Name=can-sm2

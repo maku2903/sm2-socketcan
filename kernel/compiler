@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+set -eu
+build=$1
+config=$build/.config
+fail() { echo "$*" >&2; exit 1; }
+[[ -r $config ]] || fail "Missing kernel config at $config. Install matching kernel development files."
+for key in RUST USB CAN CAN_DEV CAN_RAW; do
+    grep -Eq "^CONFIG_$key=(y|m)$" "$config" || fail "Missing CONFIG_$key in $config"
+done
+[[ -r $build/rust/libkernel.rmeta ]] || fail "Missing $build/rust/libkernel.rmeta. A Rust-enabled kernel build tree is required."
+expected=$(sed -n 's/^CONFIG_RUSTC_VERSION_TEXT="\(.*\)"$/\1/p' "$config")
+[[ -n $expected ]] || fail "No CONFIG_RUSTC_VERSION_TEXT in $config"
+if [[ $expected =~ ^rustc\ 1\.([0-9]+)\. ]] && (( BASH_REMATCH[1] < 87 )); then
+    fail "Kernel uses $expected. This driver requires Rust 1.87 or later and compatible kernel APIs."
+fi
+for compiler in "${2:-}" /usr/bin/rustc /usr/bin/rustc-[0-9]* /usr/lib/rust-*/bin/rustc; do
+    [[ -x $compiler ]] || continue
+    if [[ $("$compiler" --version) == "$expected" ]]; then
+        echo "$compiler"
+        exit 0
+    fi
+done
+fail "Kernel requires '$expected'. Install its matching system compiler."
