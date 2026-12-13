@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+obj-m := sm2_usb.o
+
+SM2_BINDGEN = $(or $(wildcard $(src)/../target/tools/bin/bindgen),$(BINDGEN))
+targets += layout.rs
+$(obj)/sm2_usb.o: $(obj)/layout.rs
+quiet_cmd_sm2 = BINDGEN $@
+      cmd_sm2 = RUST_LOG=error $(SM2_BINDGEN) $< --use-core --no-derive-debug --no-layout-tests --no-doc-comments \
+    --allowlist-var 'SM_.*' --allowlist-function '(alloc_candev_mqs|register_candev|unregister_candev|free_candev|open_candev|close_candev|alloc_can_skb|alloc_can_err_skb|ktime_get|can_dropped_invalid_skb|netif_rx|netif_device_detach|netif_device_attach|netif_tx_stop_all_queues|netif_tx_wake_queue|netif_carrier_on|netif_carrier_off|consume_skb|usb_bulk_msg|kthread_create_on_node|kthread_should_stop|kthread_stop|wake_up_process|usleep_range_state)' \
+    --opaque-type '(net_device|netdev_queue|sk_buff|task_struct|usb_device)' --ctypes-prefix core::ffi \
+    --depfile $(depfile) -o $@ -- -nostdinc $(LINUXINCLUDE) -DCC_USING_FENTRY -fms-extensions -D__KERNEL__ -DMODULE -DKBUILD_MODNAME='"sm2_usb"' -Wno-everything
+$(obj)/layout.rs: $(src)/layout.h FORCE
+	$(call if_changed_dep,sm2)
