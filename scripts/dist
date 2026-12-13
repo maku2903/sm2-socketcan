@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+git diff --quiet HEAD -- || { echo "Commit changes first" >&2; exit 1; }
+version=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' packaging/dkms.conf)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+grep -Fxq "version = \"$version\"" Cargo.toml
+grep -Fxq "version=$version" scripts/manage
+name=sm2-socketcan-$version
+mkdir -p dist
+git archive --format=tar --prefix="$name/" HEAD | gzip -n >"dist/$name.tar.gz"
+cd dist
+sha256sum "$name.tar.gz" >"$name.tar.gz.sha256"
+sha256sum --check "$name.tar.gz.sha256"

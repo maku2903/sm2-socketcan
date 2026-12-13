@@ -1,0 +1,23 @@
+name: Prepare source archive
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/dist
+      - run: |
+          tar xzf dist/sm2-socketcan-*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/sm2-socketcan-*/
+          cargo test --offline --locked
+          tests/installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sm2-socketcan-source
+          path: dist/*
+          if-no-files-found: error
